@@ -3,7 +3,8 @@
 Mastering machine for **ReBuzz**, as a managed effect on .NET 10. Stereo in → stereo out;
 put it last in the chain, just before Master.
 
-**Status: v1.2.0.** v1.2 is a CPU release: about 35 % less CPU with a full mastering setup and
+**Status: v1.2.1.** v1.2.1 fixes the machine going silent for good after a single NaN or
+infinite sample from upstream (see *v1.2.1* below). v1.2 is a CPU release: about 35 % less CPU with a full mastering setup and
 55 % less at the defaults, with the same sound (see *v1.2* below). It is a port of the Buzz 1503 native machine
 Pedal Master N v0.4.0 (C++, 32-bit), and keeps all of it:
 
@@ -13,6 +14,20 @@ Pedal Master N v0.4.0 (C++, 32-bit), and keeps all of it:
   live switching and sweeps, all dither modes, 44.1, 48 and 96 kHz), the output stays within
   −97 dBFS of it (−132 dBFS in most), and every meter reading within 0.1 % (see *Tests*);
 - the parameter panel and the meter window, now inside the machine DLL.
+
+### v1.2.1
+
+- **Fix: the machine no longer goes silent for good after a bad sample.** One NaN or infinite sample
+  arriving from upstream (a machine before Master N misbehaving for a moment) got stuck in the
+  filters: from then on the output was NaN, which plays as silence, and the meters showed nonsense
+  until the song was reloaded. Turning on ReBuzz's bypass let the sound through because it skips
+  the machine. Now:
+  - every input sample is checked: NaN and ±Inf become 0, and anything beyond +60 dBFS is clamped
+    there, so at worst you hear a tiny dropout where the bad sample was;
+  - if bad values ever get into the engine anyway, it restarts itself at the end of that block
+    instead of staying stuck.
+- Normal audio and meter readings are bit-identical to v1.2.0, and the CPU cost doesn't change
+  measurably. Test: `tests/bad_input.py`.
 
 ### v1.2
 
@@ -279,7 +294,7 @@ harness, so the native test scripts run unchanged. Results:
 `./tests/run_all.sh <native-harness>` also runs the side-by-side check, given a harness built from
 the Buzz 1503 source (`tests/harness.cpp` there).
 
-## Verify in ReBuzz (v1.2.0)
+## Verify in ReBuzz (v1.2.1)
 
 1. **Loads:** *Pedal Master N* appears under Effects after a restart of ReBuzz; the Debug Console
    (Ctrl+D) shows no load exception.
@@ -291,6 +306,8 @@ the Buzz 1503 source (`tests/harness.cpp` there).
    (111 samples at 48 kHz).
 5. **Sleep:** stop the song, wait two seconds, play: the start is clean and nothing is missing.
 6. **A/B:** MATCH plus BYPASS compares at equal loudness, and switching clicks nowhere.
+7. **Bad input (v1.2.1):** a song in which Master N used to fall silent with absurd meter readings
+   now plays through; at most a click where the bad sample was.
 
 ## License
 

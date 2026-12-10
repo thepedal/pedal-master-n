@@ -32,7 +32,10 @@
 //     identical); Low Mono's mid LR4 sum is one all-pass; the limiter detector
 //     and the true-peak meter test a tighter bound (central taps exact) before
 //     their full search; metering runs only while it is read or Match is on;
-//     the dry and master K-weighting run as one 4-lane filter.
+//     the dry and master K-weighting run as one 4-lane filter;
+//   - v1.2.1: NaN and infinite input samples become 0 and the input is clamped at
+//     +60 dBFS (the native machine would stick on NaN), and the engine restarts
+//     itself if non-finite state is ever found (see Sanitize, Healthy).
 //
 // MIT License — Copyright (c) 2026 thepedal. See LICENSE.
 
@@ -427,6 +430,7 @@ namespace PedalMasterN
         public bool Work(Span<float> io, int n, int rate, bool read)
         {
             if (!read) io.Slice(0, 2 * n).Clear();
+            else Sanitize(io.Slice(0, 2 * n));
             if (rate > 0 && rate != sr) Configure(rate);
             if (sr == 0) Configure(44100);
 
@@ -434,11 +438,81 @@ namespace PedalMasterN
             for (int done = 0; done < n; done += MAX_BLOCK)
             {
                 int m = n - done < MAX_BLOCK ? n - done : MAX_BLOCK;
-                Process(io.Slice(2 * done, 2 * m), m);
+                var chunk = io.Slice(2 * done, 2 * m);
+                Process(chunk, m);
+                if (!Healthy(chunk)) { Sanitize(chunk); Recover(); }
                 if (anyAudible) audible = true;
             }
             return audible;
         }
+
+        // ── Bad input (v1.2.1) ────────────────────────────────────────────────
+        // A single NaN or infinite sample from upstream used to stay in the IIR
+        // filters for good (the DC blocker first of all): from then on the output was
+        // NaN and every meter read nonsense until the song was reloaded. Every input
+        // sample is now checked: NaN and ±Inf become 0, and anything beyond +60 dBFS
+        // is clamped there (so the input trim and limiter gain can't overflow a
+        // float). Returns true if anything had to be changed.
+        public const float INPUT_LIMIT = FULL_SCALE * 1024.0f;  // +60 dBFS
+
+        public static bool Sanitize(Span<float> s)
+        {
+            bool bad = false;
+            int i = 0;
+            if (Vector256.IsHardwareAccelerated && s.Length >= Vector256<float>.Count)
+            {
+                var lim = Vector256.Create(INPUT_LIMIT);
+                var nlim = Vector256.Create(-INPUT_LIMIT);
+                var zero = Vector256<float>.Zero;
+                ref float r0 = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(s);
+                for (; i <= s.Length - Vector256<float>.Count; i += Vector256<float>.Count)
+                {
+                    var x = Vector256.LoadUnsafe(ref r0, (nuint)i);
+                    // x - x is 0 exactly when x is finite (NaN or Inf give NaN).
+                    var finite = Vector256.Equals(x - x, zero);
+                    var ok = finite & Vector256.LessThanOrEqual(Vector256.Abs(x), lim);
+                    if (ok.ExtractMostSignificantBits() != 0xFFu)
+                    {
+                        bad = true;
+                        var c = Vector256.Min(Vector256.Max(Vector256.ConditionalSelect(finite, x, zero), nlim), lim);
+                        c.StoreUnsafe(ref r0, (nuint)i);
+                    }
+                }
+            }
+            for (; i < s.Length; i++)
+            {
+                float x = s[i];
+                if (!float.IsFinite(x)) { s[i] = 0.0f; bad = true; }
+                else if (x > INPUT_LIMIT) { s[i] = INPUT_LIMIT; bad = true; }
+                else if (x < -INPUT_LIMIT) { s[i] = -INPUT_LIMIT; bad = true; }
+            }
+            return bad;
+        }
+
+        // Safety net behind Sanitize: if a non-finite value ever got into the state
+        // anyway, start the engine again instead of staying stuck on NaN. A sum is
+        // finite only if every term is; the last output pair carries the filters.
+        bool Healthy(Span<float> chunk)
+        {
+            double s = detMs + grFast + grSlow + prevPk + relState + boxSum
+                     + blockSum + inBlockSum + avgIn + avgOut
+                     + chunk[chunk.Length - 2] + chunk[chunk.Length - 1];
+            return double.IsFinite(s);
+        }
+
+        void Recover()
+        {
+            Configure(sr);
+            detMs = 0; grFast = grSlow = 0;
+            tpFloorL = tpFloorR = 0;
+            LockMeters();
+            for (int sl = 0; sl < METER_SLOTS; sl++) meterAcc[sl].Clear();
+            UnlockMeters();
+            Recoveries++;
+        }
+
+        // How many times the engine had to restart (shown nowhere; for tests).
+        public int Recoveries { get; private set; }
 
         int Clamp(int v, int max) => v < 0 ? 0 : v > max ? max : v;
 

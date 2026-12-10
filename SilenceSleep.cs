@@ -32,9 +32,13 @@ namespace PedalMasterN
         public bool Work(MasterEngine e, Span<float> io, int n, int rate, bool read)
         {
             float inMax = 0;
+            bool badIn = false;
             if (read)
             {
                 var s = io.Slice(0, 2 * n);
+                // NaN / Inf from upstream → 0 (v1.2.1). Done before the silence test,
+                // or NaN, which fails every comparison, would count as silence.
+                badIn = MasterEngine.Sanitize(s);
                 for (int i = 0; i < s.Length; i++)
                 {
                     float a = MathF.Abs(s[i]);
@@ -50,12 +54,14 @@ namespace PedalMasterN
                 Sleeping = true;
                 e.Idle(n);
                 io.Slice(0, 2 * n).Clear();
-                return false;
+                // false would pass the host's unsanitised input on; if it held NaN or
+                // Inf, hand over the cleared buffer instead.
+                return badIn;
             }
             if (Sleeping) { Sleeping = false; e.Wake(); }
 
             lastAudible = e.Work(io, n, rate, read);
-            return lastAudible || inMax > AUDIBLE;
+            return lastAudible || inMax > AUDIBLE || badIn;
         }
     }
 }

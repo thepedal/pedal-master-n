@@ -29,6 +29,11 @@
 //          mid crossover is one all-pass; the limiter and the true-peak meter test
 //          a tighter bound before their full search; metering only runs while a
 //          meter display reads it or Match is on.
+// v1.2.1 — fix: one NaN or infinite sample from upstream stuck in the filters for
+//          good, so the machine went silent and its meters showed nonsense until
+//          the song was reloaded. Input is now checked (NaN/Inf → 0, clamped at
+//          +60 dBFS), and the engine restarts itself if bad state ever gets in.
+//          Normal audio is bit-identical to v1.2.0.
 //
 // MIT License — Copyright (c) 2026 thepedal. See LICENSE.
 
@@ -47,7 +52,7 @@ namespace PedalMasterN
     [MachineDecl(Name = "Pedal Master N", ShortName = "PMasterN", Author = "thepedal")]
     public class PedalMasterNMachine : IBuzzMachine
     {
-        internal const string Version = "1.2.0";
+        internal const string Version = "1.2.1";
 
         readonly IBuzzMachineHost host;
         readonly MasterEngine engine = new MasterEngine();
